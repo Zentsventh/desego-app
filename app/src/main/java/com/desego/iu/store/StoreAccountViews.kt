@@ -1,8 +1,5 @@
 package com.desego.iu.store
 
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -47,6 +44,7 @@ val ACCOUNT_NAV_SECTIONS = listOf(
     AccountNavSection("loyalty", "Club DeSego", Icons.Default.Stars),
     AccountNavSection("reservations", "Mis reservas", Icons.Default.TableRestaurant),
     AccountNavSection("addresses", "Mis direcciones", Icons.Default.LocationOn),
+    AccountNavSection("payments", "Pagos", Icons.Default.CreditCard),
     AccountNavSection("favorites", "Favoritos", Icons.Default.Favorite),
     AccountNavSection("reviews", "Mis reseñas", Icons.Default.Star),
     AccountNavSection("support", "Ayuda y soporte", Icons.Default.SupportAgent),
@@ -71,7 +69,7 @@ fun StoreAccountResponsive(
         // Hero Card & Stats
         AccountHeroCard(user, state, onSelectSection = { activeTab = it })
 
-        // Horizontal Navigation Bar (8 sections)
+        // Horizontal navigation across the account areas supported by the server.
         HorizontalNavPills(
             sections = ACCOUNT_NAV_SECTIONS,
             activeKey = activeTab,
@@ -85,10 +83,11 @@ fun StoreAccountResponsive(
                 "loyalty" -> LoyaltySection(state, scope, message)
                 "reservations" -> ReservationsSection(state, user.email, scope, message)
                 "addresses" -> AddressesSection(state, scope, message)
+                "payments" -> AccountPaymentsSection(state, scope, message)
                 "favorites" -> FavoritesSection(state, onOpenProduct, onAddToCart)
                 "reviews" -> ReviewsSection(state, scope, message)
-                "support" -> SupportSection(message)
-                "profile" -> ProfileSection(state, scope, message, onAskLogout = { askLogout = true })
+                "support" -> SupportTicketsSection(state, scope, message)
+                "profile" -> ProfileSection(state, scope, message, onAskLogout = { askLogout = true }, onAccountEnded = onLogout)
             }
         }
     }
@@ -475,6 +474,13 @@ private fun ReservationsSection(
     var time by rememberSaveable { mutableStateOf("13:00") }
     var people by rememberSaveable { mutableIntStateOf(2) }
     var submitting by remember { mutableStateOf(false) }
+    var rescheduling by remember { mutableStateOf<DemoReservation?>(null) }
+    var reschedulePeople by remember { mutableIntStateOf(2) }
+    var rescheduleTime by remember { mutableStateOf("13:00") }
+    val rescheduleOptions = remember {
+        (1..14).map { offset -> Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, offset) }.time }
+            .map { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(it) }
+    }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
@@ -567,6 +573,9 @@ private fun ReservationsSection(
                         }
                         Text("${res.people} personas · Mesa en salón Huaycán", fontSize = 12.sp, color = Muted)
                         if (res.status != "Cancelada") {
+                            TextButton(onClick = { rescheduling = res; reschedulePeople = res.people; rescheduleTime = res.time }) {
+                                Text("Cambiar fecha u hora", fontSize = 12.sp)
+                            }
                             TextButton(onClick = {
                                 scope.launch {
                                     runCatching { state.cancelReservation(res.id) }
@@ -581,6 +590,45 @@ private fun ReservationsSection(
                 }
             }
         }
+    }
+
+    rescheduling?.let { reservation ->
+        AlertDialog(
+            onDismissRequest = { rescheduling = null },
+            title = { Text("Cambiar reserva") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Selecciona fecha y hora para la reserva.")
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf("12:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00")) { option ->
+                            FilterChip(selected = rescheduleTime == option, onClick = { rescheduleTime = option }, label = { Text(option) })
+                        }
+                    }
+                    LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                        items(rescheduleOptions) { option ->
+                            TextButton(onClick = {
+                                scope.launch {
+                                    runCatching { state.rescheduleReservation(reservation.id, option, rescheduleTime, reschedulePeople) }
+                                        .onSuccess { message("Reserva actualizada."); rescheduling = null }
+                                        .onFailure { message(it.message ?: "No se pudo cambiar la reserva.") }
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Text(SimpleDateFormat("EEEE d MMM", Locale("es", "PE")).format(SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(option)!!))
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text("Personas: $reschedulePeople")
+                        Row {
+                            IconButton(onClick = { if (reschedulePeople > 1) reschedulePeople-- }) { Icon(Icons.Default.Remove, null) }
+                            IconButton(onClick = { if (reschedulePeople < 40) reschedulePeople++ }) { Icon(Icons.Default.Add, null) }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { rescheduling = null }) { Text("Cerrar") } }
+        )
     }
 }
 
@@ -842,97 +890,22 @@ private fun ReviewsSection(
     }
 }
 
-// ---------------- 7. AYUDA Y SOPORTE ----------------
-@Composable
-private fun SupportSection(message: (String) -> Unit) {
-    val context = LocalContext.current
-    val openWhatsApp: () -> Unit = {
-        runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/51987654321?text=Hola%20DeSego%2C%20quisiera%20consultar%20sobre%20un%20pedido."))
-            context.startActivity(intent)
-        }.onFailure { message("No se pudo abrir WhatsApp.") }
-    }
-
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
-                shape = RoundedCornerShape(18.dp)
-            ) {
-                Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.SupportAgent, null, tint = Color.White, modifier = Modifier.size(32.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text("Atención directa al cliente", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
-                            Text("DeSego Huaycán · Lima Este", fontSize = 12.sp, color = Color(0xFF94A3B8))
-                        }
-                    }
-                    Text("¿Dudas con tu pedido, cobertura o reserva? Escríbenos directamente por WhatsApp y nuestro equipo te atenderá de inmediato.", color = Color(0xFFCBD5E1), fontSize = 12.sp)
-                    Button(
-                        onClick = openWhatsApp,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF22C55E)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
-                    ) {
-                        Icon(Icons.Default.Chat, null, tint = Color.White)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Contactar por WhatsApp", fontWeight = FontWeight.Bold, color = Color.White)
-                    }
-                }
-            }
-        }
-
-        item { Text("Preguntas frecuentes", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Navy) }
-
-        item {
-            FaqItem("¿Cuál es la cobertura de delivery?", "Llegamos a todo Huaycán, zonas aledañas de Ate y carretera central. El costo estimado se confirma al seleccionar tu dirección.")
-        }
-        item {
-            FaqItem("¿Qué métodos de pago aceptan?", "Aceptamos Efectivo contraentrega, Yape, Plin y pagos en línea o tarjeta al recibir.")
-        }
-        item {
-            FaqItem("¿Cómo funcionan las reservas?", "Las reservas deben solicitarse con al menos 1 hora de anticipación. Te notificaremos la confirmación de la mesa en tu cuenta de la app.")
-        }
-        item {
-            FaqItem("¿Cuál es el horario de atención?", "Atendemos de Lunes a Domingo de 11:30 AM a 5:30 PM para deleitarte con lo mejor del mar.")
-        }
-    }
-}
-
-@Composable
-private fun FaqItem(question: String, answer: String) {
-    var expanded by remember { mutableStateOf(false) }
-    Card(
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        shape = RoundedCornerShape(12.dp),
-        onClick = { expanded = !expanded }
-    ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(question, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f), color = Navy)
-                Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Muted)
-            }
-            if (expanded) {
-                Spacer(Modifier.height(8.dp))
-                Text(answer, fontSize = 12.sp, color = Muted, lineHeight = 18.sp)
-            }
-        }
-    }
-}
-
-// ---------------- 8. MI PERFIL ----------------
+// ---------------- MI PERFIL ----------------
 @Composable
 private fun ProfileSection(
     state: StoreState,
     scope: kotlinx.coroutines.CoroutineScope,
     message: (String) -> Unit,
-    onAskLogout: () -> Unit
+    onAskLogout: () -> Unit,
+    onAccountEnded: () -> Unit
 ) {
-    var name by rememberSaveable { mutableStateOf(state.name) }
-    var phone by rememberSaveable { mutableStateOf(state.phone) }
-    var docType by rememberSaveable { mutableStateOf(state.documentType) }
-    var docNumber by rememberSaveable { mutableStateOf(state.documentNumber) }
+    var name by rememberSaveable(state.name) { mutableStateOf(state.name) }
+    var phone by rememberSaveable(state.phone) { mutableStateOf(state.phone) }
+    var docType by rememberSaveable(state.documentType) { mutableStateOf(state.documentType) }
+    var docNumber by rememberSaveable(state.documentNumber) { mutableStateOf(state.documentNumber) }
+    var birthDate by rememberSaveable(state.birthDate) { mutableStateOf(state.birthDate) }
+    var preferredChannel by rememberSaveable(state.preferredContactChannel) { mutableStateOf(state.preferredContactChannel) }
+    var lookingUpDoc by remember { mutableStateOf(false) }
     var savingProfile by remember { mutableStateOf(false) }
 
     // Password change fields
@@ -940,26 +913,98 @@ private fun ProfileSection(
     var newPass by rememberSaveable { mutableStateOf("") }
     var confPass by rememberSaveable { mutableStateOf("") }
     var savingPass by remember { mutableStateOf(false) }
+    var orderEmails by remember(state.orderEmails) { mutableStateOf(state.orderEmails) }
+    var promoEmails by remember(state.promoEmails) { mutableStateOf(state.promoEmails) }
+    var savingPreferences by remember { mutableStateOf(false) }
+    var accountAction by remember { mutableStateOf<String?>(null) }
+    var actionPassword by rememberSaveable { mutableStateOf("") }
+    var deleteConfirmation by rememberSaveable { mutableStateOf("") }
+    var accountActionBusy by remember { mutableStateOf(false) }
+    var showVerificationDialog by remember { mutableStateOf(false) }
+    var verificationCode by rememberSaveable { mutableStateOf("") }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Datos personales", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Navy)
-                    OutlinedTextField(name, { name = it.take(80) }, label = { Text("Nombre completo") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(12.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("DNI", "RUC", "CE", "PASAPORTE").forEach { option ->
+                            FilterChip(
+                                selected = docType == option,
+                                onClick = {
+                                    docType = option
+                                    docNumber = when (option) {
+                                        "DNI" -> docNumber.filter(Char::isDigit).take(8)
+                                        "RUC" -> docNumber.filter(Char::isDigit).take(11)
+                                        else -> docNumber.take(12)
+                                    }
+                                },
+                                label = { Text(option, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = docNumber,
+                            onValueChange = { raw ->
+                                docNumber = when (docType) {
+                                    "DNI" -> raw.filter(Char::isDigit).take(8)
+                                    "RUC" -> raw.filter(Char::isDigit).take(11)
+                                    else -> raw.take(12)
+                                }
+                            },
+                            label = { Text("N° de $docType") },
+                            keyboardOptions = KeyboardOptions(keyboardType = if (docType in listOf("DNI", "RUC")) KeyboardType.Number else KeyboardType.Text),
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        if (docType == "DNI" || docType == "RUC") {
+                            val validLength = (docType == "DNI" && docNumber.length == 8) || (docType == "RUC" && docNumber.length == 11)
+                            OutlinedButton(
+                                onClick = {
+                                    lookingUpDoc = true
+                                    scope.launch {
+                                        runCatching { state.lookupDocument(docType, docNumber) }
+                                            .onSuccess { resolvedName ->
+                                                name = resolvedName
+                                                message("Datos verificados: $resolvedName")
+                                            }
+                                            .onFailure { message(it.message ?: "No se encontró el documento.") }
+                                        lookingUpDoc = false
+                                    }
+                                },
+                                enabled = !lookingUpDoc && validLength,
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(if (lookingUpDoc) "..." else "Buscar", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(name, { name = it.take(160) }, label = { Text(if (docType == "RUC") "Razón social" else "Nombre completo") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(12.dp))
+                    OutlinedTextField(birthDate, { birthDate = it.take(10) }, label = { Text("Fecha de nacimiento (AAAA-MM-DD)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(12.dp))
                     OutlinedTextField(phone, { phone = it.filter(Char::isDigit).take(9) }, label = { Text("Teléfono celular (9 dígitos)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(12.dp))
 
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(docType, { docType = it }, label = { Text("Tipo Doc.") }, modifier = Modifier.weight(0.4f), singleLine = true, shape = RoundedCornerShape(12.dp))
-                        OutlinedTextField(docNumber, { docNumber = it.take(20) }, label = { Text("N° Documento (DNI)") }, modifier = Modifier.weight(0.6f), singleLine = true, shape = RoundedCornerShape(12.dp))
+                    Text("Canal de contacto preferido", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Navy)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("web" to "App/Web", "whatsapp" to "WhatsApp", "correo" to "Correo", "telefono" to "Llamada").forEach { (code, label) ->
+                            FilterChip(
+                                selected = preferredChannel == code,
+                                onClick = { preferredChannel = code },
+                                label = { Text(label, fontSize = 11.sp) }
+                            )
+                        }
                     }
 
                     Button(
                         onClick = {
                             savingProfile = true
                             scope.launch {
-                                runCatching { state.saveFullProfile(name, phone, docType, docNumber) }
-                                    .onSuccess { message("Perfil actualizado correctamente.") }
+                                runCatching { state.saveFullProfile(name, phone, docType, docNumber, birthDate, preferredChannel) }
+                                    .onSuccess { message("Perfil sincronizado en App y Web.") }
                                     .onFailure { message(it.message ?: "No se pudo actualizar el perfil.") }
                                 savingProfile = false
                             }
@@ -979,7 +1024,7 @@ private fun ProfileSection(
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Seguridad y contraseña", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Navy)
                     OutlinedTextField(curPass, { curPass = it }, label = { Text("Contraseña actual") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(12.dp))
-                    OutlinedTextField(newPass, { newPass = it }, label = { Text("Nueva contraseña (mínimo 8 caracteres)") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(12.dp))
+                    OutlinedTextField(newPass, { newPass = it }, label = { Text("Nueva contraseña (mínimo 10 caracteres)") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(12.dp))
                     OutlinedTextField(confPass, { confPass = it }, label = { Text("Confirmar nueva contraseña") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(12.dp))
 
                     Button(
@@ -995,7 +1040,7 @@ private fun ProfileSection(
                                 savingPass = false
                             }
                         },
-                        enabled = !savingPass && curPass.isNotBlank() && newPass.length >= 8 && newPass == confPass,
+                        enabled = !savingPass && curPass.isNotBlank() && newPass.length >= 10 && newPass == confPass,
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
@@ -1007,13 +1052,99 @@ private fun ProfileSection(
 
         item {
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
-                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Notifications, null, tint = Ocean, modifier = Modifier.size(24.dp))
-                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        Text("Notificaciones en este teléfono", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text("Recibe avisos sobre el estado de tus pedidos", fontSize = 11.sp, color = Muted)
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Preferencias de comunicación", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Navy)
+                    Text("Se sincronizan con tu cuenta web.", fontSize = 12.sp, color = Muted)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Avisos de pedidos por correo", Modifier.weight(1f)); Switch(orderEmails, { orderEmails = it })
                     }
-                    Switch(checked = state.notifications, onCheckedChange = { state.notificationSetting(it) })
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Promociones por correo", Modifier.weight(1f)); Switch(promoEmails, { promoEmails = it })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Notificaciones en este teléfono", Modifier.weight(1f)); Switch(state.notifications, { state.notificationSetting(it) })
+                    }
+                    Button(onClick = {
+                        savingPreferences = true
+                        scope.launch {
+                            runCatching { state.savePreferences(orderEmails, promoEmails, state.notifications) }
+                                .onSuccess { message("Preferencias guardadas.") }
+                                .onFailure { message(it.message ?: "No se pudieron guardar las preferencias.") }
+                            savingPreferences = false
+                        }
+                    }, enabled = !savingPreferences, modifier = Modifier.fillMaxWidth()) { Text("Guardar preferencias") }
+                }
+            }
+        }
+
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Verificación de correo", fontWeight = FontWeight.Bold, color = Navy)
+                    Text(if (state.emailVerified) "Correo verificado" else "Verifica el correo asociado a tu cuenta.", color = Muted, fontSize = 12.sp)
+                    if (!state.emailVerified) Button(onClick = {
+                        scope.launch {
+                            runCatching { state.sendEmailVerification() }
+                                .onSuccess { code ->
+                                    if (code != null) message("Código de desarrollo: $code")
+                                    else message("Código enviado al correo.")
+                                    showVerificationDialog = true
+                                }
+                                .onFailure { message(it.message ?: "No se pudo enviar el código.") }
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("Enviar código") }
+                }
+            }
+        }
+
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Protección de Datos (Ley N.º 29733)", fontWeight = FontWeight.Bold, color = Navy)
+                    Text("Gestiona tu consentimiento comercial y ejerce tus derechos ARCO sincronizados con la web.", color = Muted, fontSize = 12.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Comunicaciones comerciales", Modifier.weight(1f), fontSize = 13.sp)
+                        Switch(
+                            checked = state.commercialConsent,
+                            onCheckedChange = { next ->
+                                scope.launch {
+                                    runCatching { state.updateConsent("comunicaciones_comerciales", next) }
+                                        .onSuccess { message("Consentimiento actualizado.") }
+                                        .onFailure { message(it.message ?: "No se pudo actualizar el consentimiento.") }
+                                }
+                            }
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("acceso" to "Acceso", "rectificacion" to "Rectificar", "oposicion" to "Oposición").forEach { (tipo, label) ->
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        runCatching { state.requestPrivacy(tipo) }
+                                            .onSuccess { message("Solicitud ARCO ($label) registrada.") }
+                                            .onFailure { message(it.message ?: "No se pudo registrar la solicitud.") }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                            ) {
+                                Text(label, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                    if (state.privacyRequests.isNotEmpty()) {
+                        Text("Solicitudes ARCO registradas: ${state.privacyRequests.size}", fontSize = 11.sp, color = Muted)
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Acciones de cuenta", fontWeight = FontWeight.Bold, color = Navy)
+                    OutlinedButton(onClick = { accountAction = "deactivate" }, modifier = Modifier.fillMaxWidth()) { Text("Desactivar cuenta") }
+                    OutlinedButton(onClick = { accountAction = "delete" }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFDC2626))) { Text("Eliminar cuenta") }
                 }
             }
         }
@@ -1031,5 +1162,53 @@ private fun ProfileSection(
                 Text("Cerrar sesión", fontWeight = FontWeight.Bold)
             }
         }
+    }
+
+    accountAction?.let { action ->
+        AlertDialog(
+            onDismissRequest = { if (!accountActionBusy) accountAction = null },
+            title = { Text(if (action == "delete") "Eliminar cuenta" else "Desactivar cuenta") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (action == "delete") "Acción permanente. Escribe ELIMINAR para confirmar." else "Confirma con tu contraseña para desactivar la cuenta.")
+                    OutlinedTextField(actionPassword, { actionPassword = it }, label = { Text("Contraseña") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                    if (action == "delete") OutlinedTextField(deleteConfirmation, { deleteConfirmation = it }, label = { Text("Confirmación") }, singleLine = true)
+                }
+            },
+            confirmButton = { TextButton(enabled = !accountActionBusy && actionPassword.isNotBlank() && (action != "delete" || deleteConfirmation == "ELIMINAR"), onClick = {
+                accountActionBusy = true
+                scope.launch {
+                    runCatching { if (action == "delete") state.deleteAccount(actionPassword, deleteConfirmation) else state.deactivateAccount(actionPassword) }
+                        .onSuccess { message("Acción completada."); accountAction = null; onAccountEnded() }
+                        .onFailure { message(it.message ?: "No se pudo completar la acción.") }
+                    accountActionBusy = false
+                }
+            }) { Text("Confirmar") } },
+            dismissButton = { TextButton(onClick = { accountAction = null; actionPassword = ""; deleteConfirmation = "" }) { Text("Cancelar") } }
+        )
+    }
+
+    if (showVerificationDialog) {
+        AlertDialog(
+            onDismissRequest = { showVerificationDialog = false },
+            title = { Text("Verificar correo") },
+            text = {
+                OutlinedTextField(
+                    value = verificationCode,
+                    onValueChange = { verificationCode = it.filter(Char::isDigit).take(8) },
+                    label = { Text("Código recibido") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+            },
+            confirmButton = { TextButton(enabled = verificationCode.isNotBlank(), onClick = {
+                scope.launch {
+                    runCatching { state.confirmEmailVerification(verificationCode) }
+                        .onSuccess { message("Correo verificado."); showVerificationDialog = false; verificationCode = "" }
+                        .onFailure { message(it.message ?: "El código no es válido.") }
+                }
+            }) { Text("Verificar") } },
+            dismissButton = { TextButton(onClick = { showVerificationDialog = false }) { Text("Cancelar") } }
+        )
     }
 }

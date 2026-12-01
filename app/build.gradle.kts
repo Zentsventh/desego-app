@@ -8,7 +8,7 @@ plugins {
 }
 
 /** Servidor oficial. Para desarrollo local usa: -PdesegoApiUrl=http://10.0.2.2:8000/ */
-val productionApiUrl = "https://desego.zentdev.store/"
+val productionApiUrl = "https://desego.novape.me/"
 
 val developmentApiUrls = providers.gradleProperty("desegoLanUrl").orNull ?: runCatching {
     Collections.list(NetworkInterface.getNetworkInterfaces())

@@ -424,6 +424,9 @@ fun Storefront(
                         "order" -> state.orders.firstOrNull { it.id == orderId }?.let { order ->
                             OrderDetail(
                                 order = order,
+                                state = state,
+                                scope = scope,
+                                message = message,
                                 cancel = {
                                     scope.launch {
                                         runCatching { state.cancel(order.id) }
@@ -1022,8 +1025,15 @@ private fun StoreOrders(state: StoreState, open: (DemoOrder) -> Unit, reorder: (
 }
 
 @Composable
-private fun OrderDetail(order: DemoOrder, cancel: () -> Unit, reorder: () -> Unit) {
+private fun OrderDetail(order: DemoOrder, state: StoreState, scope: kotlinx.coroutines.CoroutineScope, message: (String) -> Unit, cancel: () -> Unit, reorder: () -> Unit) {
     var confirmCancel by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    var editedNotes by rememberSaveable(order.id) { mutableStateOf(order.note) }
+    var editedPhone by rememberSaveable(order.id) { mutableStateOf(order.recipientPhone) }
+    var editedAddress by rememberSaveable(order.id) { mutableStateOf(order.address) }
+    var editedDistrict by rememberSaveable(order.id) { mutableStateOf(order.deliveryDistrict) }
+    var actionBusy by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     Column(
         Modifier
@@ -1084,6 +1094,28 @@ private fun OrderDetail(order: DemoOrder, cancel: () -> Unit, reorder: () -> Uni
             }
         }
 
+        if (order.status == "Pendiente") {
+            OutlinedButton(onClick = { editing = true }, modifier = Modifier.fillMaxWidth(), enabled = !actionBusy) {
+                Text("Modificar pedido")
+            }
+        }
+        if (state.niubizAvailable && order.paymentStatus == "Pendiente" && !order.hasDiningSession) {
+            Button(onClick = {
+                actionBusy = true
+                scope.launch {
+                    runCatching { state.startOrderPayment(order) }
+                        .onSuccess { checkout ->
+                            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(checkout))) }
+                                .onFailure { message("No se pudo abrir la pasarela de pago.") }
+                        }
+                        .onFailure { message(it.message ?: "No se pudo iniciar el pago.") }
+                    actionBusy = false
+                }
+            }, modifier = Modifier.fillMaxWidth(), enabled = !actionBusy) {
+                Text(if (actionBusy) "Abriendo pasarela…" else "Pagar con Niubiz")
+            }
+        }
+
         InfoCard(order.mode, order.address, Icons.Default.LocationOn)
 
         Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
@@ -1138,6 +1170,33 @@ private fun OrderDetail(order: DemoOrder, cancel: () -> Unit, reorder: () -> Uni
             dismissButton = {
                 TextButton(onClick = { confirmCancel = false }) { Text("Volver") }
             }
+        )
+    }
+
+    if (editing) {
+        AlertDialog(
+            onDismissRequest = { if (!actionBusy) editing = false },
+            title = { Text("Modificar pedido") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(editedNotes, { editedNotes = it.take(300) }, label = { Text("Indicaciones") }, modifier = Modifier.fillMaxWidth())
+                    if (order.mode == "Delivery") {
+                        OutlinedTextField(editedPhone, { editedPhone = it.take(30) }, label = { Text("Teléfono de contacto") }, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(editedAddress, { editedAddress = it.take(255) }, label = { Text("Dirección") }, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(editedDistrict, { editedDistrict = it.take(100) }, label = { Text("Distrito") }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            },
+            confirmButton = { TextButton(enabled = !actionBusy, onClick = {
+                actionBusy = true
+                scope.launch {
+                    runCatching { state.modifyOrder(order, editedNotes, editedPhone, editedAddress, editedDistrict) }
+                        .onSuccess { message("Pedido actualizado."); editing = false }
+                        .onFailure { message(it.message ?: "No se pudo modificar el pedido.") }
+                    actionBusy = false
+                }
+            }) { Text("Guardar") } },
+            dismissButton = { TextButton(onClick = { editing = false }) { Text("Cancelar") } }
         )
     }
 }

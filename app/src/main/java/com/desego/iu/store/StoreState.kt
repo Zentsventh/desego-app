@@ -26,6 +26,10 @@ class StoreState(private val context: Context, private val user: DemoUser?) {
     var phone by mutableStateOf(initial.optString("phone", "")); private set
     var documentType by mutableStateOf("DNI"); private set
     var documentNumber by mutableStateOf(""); private set
+    var birthDate by mutableStateOf(""); private set
+    var preferredContactChannel by mutableStateOf("web"); private set
+    var commercialConsent by mutableStateOf(false); private set
+    var privacyRequests by mutableStateOf(emptyList<PrivacyRequestItem>()); private set
     var cart by mutableStateOf(readCart(initial.optJSONObject("cart"))); private set
     var favorites by mutableStateOf(initial.optJSONArray("favorites").list { it.getInt(this) }.toSet()); private set
     var addresses by mutableStateOf(emptyList<DeliveryAddress>()); private set
@@ -40,6 +44,14 @@ class StoreState(private val context: Context, private val user: DemoUser?) {
     var redemptions by mutableStateOf(emptyList<LoyaltyRedemption>()); private set
     var transactions by mutableStateOf(emptyList<LoyaltyTransaction>()); private set
     var reviews by mutableStateOf(emptyList<CustomerReview>()); private set
+    var paymentMethods by mutableStateOf(emptyList<AccountPaymentMethod>()); private set
+    var supportTickets by mutableStateOf(emptyList<CustomerSupportTicket>()); private set
+    var orderEmails by mutableStateOf(true); private set
+    var promoEmails by mutableStateOf(true); private set
+    var preferredPayment by mutableStateOf("Efectivo"); private set
+    var emailVerified by mutableStateOf(false); private set
+    var phoneVerified by mutableStateOf(false); private set
+    var niubizAvailable by mutableStateOf(false); private set
     var stats by mutableStateOf(CustomerStats()); private set
     var notifications by mutableStateOf(initial.optBoolean("notifications", true)); private set
     var coupon by mutableStateOf(initial.optString("coupon", "")); private set
@@ -113,6 +125,15 @@ class StoreState(private val context: Context, private val user: DemoUser?) {
     }
     private fun applyCatalog(data: JSONObject) {
         storeDeliveryFeeCents.intValue = Math.round(data.optDouble("delivery_fee", 0.0) * 100).toInt().coerceAtLeast(0)
+        if (user != null && data.has("favorite_ids")) {
+            val serverFavs = data.optJSONArray("favorite_ids").list { it.getInt(this) }.toSet()
+            val pendingFavResources = database.pending(scope).filter { it.resource.startsWith("favorite:") }
+            favorites = serverFavs
+            pendingFavResources.forEach { mutation ->
+                val id = mutation.resource.substringAfter(':').toInt()
+                favorites = if (mutation.payload.optBoolean("favorited")) favorites + id else favorites - id
+            }
+        }
         val products = data.getJSONArray("products").list { array ->
             val product = array.getJSONObject(this)
             val title = product.getString("name")
@@ -123,69 +144,149 @@ class StoreState(private val context: Context, private val user: DemoUser?) {
                 title.contains("frito",true) -> R.drawable.food_pescado
                 else -> R.drawable.food_ceviche
             }
+            val resolvedImageUrl = product.optString("image_url").takeUnless { it == "null" || it.isBlank() }
+                ?: product.optString("image").takeUnless { it == "null" }.orEmpty()
             StoreProduct(product.getInt("id"), title, product.getString("category"),
-                Math.round(product.getDouble("price")*100).toInt(),image,product.optString("description"),product.optString("allergens"),available=product.optBoolean("can_order"), imageUrl=product.optString("image").takeUnless { it == "null" }.orEmpty())
+                Math.round(product.getDouble("price")*100).toInt(),image,product.optString("description"),product.optString("allergens"),available=product.optBoolean("can_order", true), imageUrl=resolvedImageUrl)
         }
         demoProducts.clear(); demoProducts.addAll(products)
         cart = cart.filterKeys { id -> products.any { it.id == id } }
     }
     private fun applyAccount(data: JSONObject) {
-        loyaltyPoints = data.optJSONObject("loyalty")?.optInt("points_balance", 0) ?: 0
-        data.optJSONObject("loyalty")?.let { loy ->
+        val loyaltyJson = data.optJSONObject("loyalty")
+        loyaltyPoints = loyaltyJson?.optInt("points_balance", 0) ?: 0
+        loyaltyJson?.let { loy ->
             loyaltyPoints = loy.optInt("points_balance", 0)
             lifetimeEarned = loy.optInt("lifetime_earned", 0)
             loyaltyTier = loy.optString("tier", "Bronce")
             nextTier = loy.optString("next_tier").takeUnless { it == "null" || it.isBlank() }
-            pointsToNext = loy.optInt("points_to_next", 0)
+            pointsToNext = loy.optInt("points_to_next", loy.optInt("points_to_next_tier", 0))
         }
         data.optJSONObject("customer")?.let {
             name = it.optString("full_name", user?.name.orEmpty())
             phone = it.optString("phone", "").takeUnless { v -> v == "null" }.orEmpty()
-            documentType = it.optString("document_type", "DNI")
+            documentType = it.optString("document_type", "DNI").takeUnless { v -> v == "null" || v.isBlank() } ?: "DNI"
             documentNumber = it.optString("document_number", "").takeUnless { v -> v == "null" }.orEmpty()
+            birthDate = it.optString("birth_date", "").takeUnless { v -> v == "null" }?.take(10).orEmpty()
+            preferredContactChannel = it.optString("canal_contacto_preferido", "web").takeUnless { v -> v == "null" || v.isBlank() } ?: "web"
+            emailVerified = !it.isNull("email_verified_at") && it.optString("email_verified_at").isNotBlank()
+            phoneVerified = !it.isNull("phone_verified_at") && it.optString("phone_verified_at").isNotBlank()
         }
-        data.optJSONObject("orderStats")?.let {
+        (data.optJSONObject("orderStats") ?: data.optJSONObject("stats"))?.let {
             stats = CustomerStats(
                 ordersCount = it.optInt("orders_count", 0),
                 totalSpent = it.optDouble("total_spent", 0.0),
-                activeReservationsCount = data.optInt("activeReservationsCount", 0)
+                activeReservationsCount = data.optInt("activeReservationsCount", it.optInt("active_reservations", 0))
             )
         }
-        if (data.has("favorites")) favorites = data.optJSONArray("favorites").list { it.getJSONObject(this).getInt("id") }.toSet()
+        when {
+            data.has("favorite_ids") -> favorites = data.optJSONArray("favorite_ids").list { it.getInt(this) }.toSet()
+            data.has("favorites") -> favorites = data.optJSONArray("favorites").list { arr ->
+                val item = arr.optJSONObject(this)
+                item?.getInt("id") ?: arr.getInt(this)
+            }.toSet()
+        }
         addresses = data.optJSONArray("addresses").list { array ->
             val a = array.getJSONObject(this)
-            DeliveryAddress(a.getLong("id").toString(), a.getString("label"), a.getString("address_line"), a.getString("district"),
-                a.optString("reference").takeUnless { it == "null" }.orEmpty(), a.optInt("is_default", 0) == 1)
+            val isDefault = a.optBoolean("is_default") || a.optInt("is_default", 0) == 1
+            DeliveryAddress(a.getLong("id").toString(), a.optString("label", "Casa").ifBlank { "Casa" }, a.getString("address_line"), a.getString("district"),
+                a.optString("reference").takeUnless { it == "null" }.orEmpty(), isDefault)
         }
         orders = data.optJSONArray("orders").list { array ->
             val o = array.getJSONObject(this); val lines = o.getJSONArray("items"); val items = mutableMapOf<Int, Int>(); val names = mutableMapOf<Int, String>(); val prices = mutableMapOf<Int, Int>()
             for (i in 0 until lines.length()) { val line = lines.getJSONObject(i); val id = line.getInt("product_id"); items[id] = line.getInt("quantity"); names[id] = line.getString("product_name"); prices[id] = Math.round(line.getDouble("unit_price")*100).toInt() }
-            DemoOrder(o.optString("order_number"), localDate(o.getString("created_at")), items, Math.round(o.getDouble("total")*100).toInt(), o.getString("order_type"), "Pedido registrado en DESEGO", o.optString("payment_preference", "Al recibir"), o.optString("notes").takeUnless { it == "null" }.orEmpty(), o.getString("status"), o.getLong("id"), names, prices, paymentStatus = o.optString("payment_status", "Pendiente"))
+            val delivery = o.optJSONObject("delivery")
+            DemoOrder(o.optString("order_number"), localDate(o.getString("created_at")), items, Math.round(o.getDouble("total")*100).toInt(), o.getString("order_type"), delivery?.optString("address_line").orEmpty(), o.optString("payment_preference", "Al recibir"), o.optString("notes").takeUnless { it == "null" }.orEmpty(), o.getString("status"), o.getLong("id"), names, prices,
+                paymentStatus = o.optString("payment_status", "Pendiente"), recipientPhone = delivery?.optString("recipient_phone").orEmpty(),
+                deliveryDistrict = delivery?.optString("zone").orEmpty(), onlinePaymentPending = o.optBoolean("online_payment_pending"),
+                onlinePaymentDeclined = o.optBoolean("online_payment_declined"), hasDiningSession = o.optBoolean("has_dining_session"))
         }
         reservations = data.optJSONArray("reservations").list { array ->
             val r = array.getJSONObject(this); val date = localDate(r.getString("reservation_at"))
-            DemoReservation(r.getLong("id").toString(), date.substringBefore(' '), date.substringAfter(' '), r.getInt("guest_count"), r.getString("status"))
+            val tablesArr = r.optJSONArray("tables")
+            val tablesText = tablesArr.list { arr -> arr.optJSONObject(this)?.optString("label") ?: arr.getString(this) }.joinToString(" + ")
+            DemoReservation(
+                id = r.getLong("id").toString(),
+                date = date.substringBefore(' '),
+                time = date.substringAfter(' ', ""),
+                people = r.getInt("guest_count"),
+                status = r.getString("status"),
+                code = r.optString("reservation_code"),
+                tablesLabel = tablesText
+            )
         }
-        rewards = data.optJSONArray("rewards").list { array ->
+        val rewardsArr = data.optJSONArray("rewards") ?: loyaltyJson?.optJSONArray("rewards")
+        rewards = rewardsArr.list { array ->
             val r = array.getJSONObject(this)
-            LoyaltyReward(r.getInt("id"), r.getString("reward_code"), r.getString("name"),
+            LoyaltyReward(r.getInt("id"), r.optString("reward_code"), r.getString("name"),
                 r.optString("description"), r.optString("reward_type"), r.getInt("points_cost"), r.optDouble("discount_amount", 0.0))
         }
-        redemptions = data.optJSONArray("redemptions").list { array ->
+        val redemptionsArr = data.optJSONArray("redemptions") ?: loyaltyJson?.optJSONArray("redemptions")
+        redemptions = redemptionsArr.list { array ->
             val r = array.getJSONObject(this)
             LoyaltyRedemption(r.getInt("id"), r.getString("redemption_code"), r.getInt("points_spent"),
                 r.getString("status"), r.getString("reward_name"), localDate(r.getString("issued_at")))
         }
-        transactions = data.optJSONArray("transactions").list { array ->
+        val transactionsArr = data.optJSONArray("transactions") ?: loyaltyJson?.optJSONArray("transactions")
+        transactions = transactionsArr.list { array ->
             val t = array.getJSONObject(this)
             LoyaltyTransaction(t.getInt("id"), t.getString("transaction_type"), t.getInt("points_delta"),
-                t.getInt("balance_after"), t.getString("description"), localDate(t.getString("created_at")))
+                t.getInt("balance_after"), t.optString("description"), localDate(t.getString("created_at")))
         }
         reviews = data.optJSONArray("reviews").list { array ->
             val rev = array.getJSONObject(this)
             CustomerReview(rev.getInt("id"), rev.getInt("product_id"), rev.optString("product_name", "Plato"),
                 rev.getInt("rating"), rev.optString("comment"), localDate(rev.getString("created_at")))
         }
+        paymentMethods = data.optJSONArray("payment_methods").list { array ->
+            val method = array.getJSONObject(this)
+            AccountPaymentMethod(
+                id = method.optString("id"), type = method.optString("type"), label = method.optString("label"),
+                holderName = method.optString("holder_name").takeUnless { it == "null" }.orEmpty(),
+                phone = method.optString("phone").takeUnless { it == "null" }.orEmpty(),
+                brand = method.optString("brand").takeUnless { it == "null" }.orEmpty(),
+                last4 = method.optString("last4").takeUnless { it == "null" }.orEmpty(),
+                expiry = method.optString("expiry").takeUnless { it == "null" }.orEmpty(),
+                notes = method.optString("notes").takeUnless { it == "null" }.orEmpty(),
+                isDefault = method.optBoolean("is_default") || method.optInt("is_default", 0) == 1
+            )
+        }
+        supportTickets = data.optJSONArray("tickets").list { array ->
+            val ticket = array.getJSONObject(this)
+            val messages = ticket.optJSONArray("messages") ?: JSONArray()
+            CustomerSupportTicket(
+                id = ticket.getLong("id"), number = ticket.optString("ticket_number"), subject = ticket.optString("subject"),
+                category = ticket.optString("category"), priority = ticket.optString("priority"), status = ticket.optString("status"),
+                messages = (0 until messages.length()).map { messageIndex ->
+                    val item = messages.getJSONObject(messageIndex)
+                    SupportTicketMessage(item.optString("author_name"), item.optString("message"), item.optBoolean("is_customer_message"))
+                }
+            )
+        }
+        data.optJSONArray("consentimientos")?.let { arr ->
+            val latestCommercial = (0 until arr.length())
+                .map { arr.getJSONObject(it) }
+                .firstOrNull { it.optString("finalidad") == "comunicaciones_comerciales" }
+            if (latestCommercial != null) {
+                commercialConsent = latestCommercial.optBoolean("concedido")
+            }
+        }
+        privacyRequests = data.optJSONArray("solicitudes_privacidad").list { array ->
+            val req = array.getJSONObject(this)
+            PrivacyRequestItem(
+                id = req.getInt("id"),
+                type = req.optString("tipo"),
+                status = req.optString("estado"),
+                requestedAt = localDate(req.optString("solicitada_en"))
+            )
+        }
+        data.optJSONObject("preferences")?.let { preferences ->
+            orderEmails = preferences.optBoolean("order_emails", true)
+            promoEmails = preferences.optBoolean("promo_emails", true)
+            preferredPayment = preferences.optString("preferred_payment", "Efectivo")
+            notifications = preferences.optBoolean("show_notification_badge", true)
+        }
+        niubizAvailable = data.optBoolean("niubiz_available")
     }
     fun quantity(id: Int) = cart[id] ?: 0
     fun setQuantity(id: Int, quantity: Int) {
@@ -207,23 +308,57 @@ class StoreState(private val context: Context, private val user: DemoUser?) {
         profile(newName, newPhone)
         refresh()
     }
-    suspend fun saveFullProfile(newName: String, newPhone: String, docType: String, docNumber: String) {
+    suspend fun lookupDocument(type: String, number: String): String {
         require(user != null) { "Ingresa a tu cuenta." }
-        require(newName.trim().length in 3..100) { "El nombre debe tener al menos 3 caracteres." }
+        val result = withContext(Dispatchers.IO) {
+            BackendClient.request("api/mobile/document-lookup?type=${android.net.Uri.encode(type)}&number=${android.net.Uri.encode(number)}")
+        }
+        return result.getString("name")
+    }
+    suspend fun saveFullProfile(
+        newName: String,
+        newPhone: String,
+        docType: String,
+        docNumber: String,
+        newBirthDate: String = birthDate,
+        contactChannel: String = preferredContactChannel
+    ) {
+        require(user != null) { "Ingresa a tu cuenta." }
+        require(newName.trim().length in 3..160) { "El nombre debe tener al menos 3 caracteres." }
+        val payload = JSONObject()
+            .put("name", newName.trim())
+            .put("phone", newPhone.trim())
+            .put("document_type", docType)
+            .put("document_number", docNumber.trim())
+            .put("canal_contacto_preferido", contactChannel)
+        if (newBirthDate.trim().matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) {
+            payload.put("birth_date", newBirthDate.trim())
+        }
         withContext(Dispatchers.IO) {
-            BackendClient.request("api/mobile/profile", "POST", JSONObject()
-                .put("name", newName.trim())
-                .put("phone", newPhone.trim())
-                .put("document_type", docType)
-                .put("document_number", docNumber.trim()))
+            BackendClient.request("api/mobile/profile", "POST", payload)
         }
         name = newName.trim(); phone = newPhone.trim()
         documentType = docType; documentNumber = docNumber.trim()
+        birthDate = newBirthDate.trim(); preferredContactChannel = contactChannel
+        refreshAccount()
+    }
+    suspend fun updateConsent(purpose: String, granted: Boolean) {
+        require(user != null) { "Ingresa a tu cuenta." }
+        withContext(Dispatchers.IO) {
+            BackendClient.request("api/mobile/consents", "POST", JSONObject().put("finalidad", purpose).put("concedido", granted))
+        }
+        refreshAccount()
+    }
+    suspend fun requestPrivacy(type: String) {
+        require(user != null) { "Ingresa a tu cuenta." }
+        withContext(Dispatchers.IO) {
+            BackendClient.request("api/mobile/privacy", "POST", JSONObject().put("tipo", type))
+        }
         refreshAccount()
     }
     suspend fun changePassword(current: String, newPass: String, confirm: String) {
         require(user != null) { "Inicia sesión para cambiar tu contraseña." }
-        require(newPass.length >= 8) { "La nueva contraseña debe tener al menos 8 caracteres." }
+        require(newPass.length >= 10) { "La nueva contraseña debe tener al menos 10 caracteres." }
         require(newPass == confirm) { "Las contraseñas no coinciden." }
         withContext(Dispatchers.IO) {
             BackendClient.request("api/mobile/password", "POST", JSONObject()
@@ -231,6 +366,107 @@ class StoreState(private val context: Context, private val user: DemoUser?) {
                 .put("password", newPass)
                 .put("password_confirmation", confirm))
         }
+    }
+
+    suspend fun savePreferences(
+        receiveOrderEmails: Boolean = orderEmails,
+        receivePromoEmails: Boolean = promoEmails,
+        showNotifications: Boolean = notifications,
+        paymentPreference: String = preferredPayment
+    ) {
+        withContext(Dispatchers.IO) {
+            BackendClient.request("api/mobile/preferences", "POST", JSONObject()
+                .put("order_emails", receiveOrderEmails)
+                .put("promo_emails", receivePromoEmails)
+                .put("show_notification_badge", showNotifications)
+                .put("preferred_payment", paymentPreference))
+        }
+        refreshAccount()
+    }
+
+    suspend fun savePaymentMethod(method: JSONObject) {
+        withContext(Dispatchers.IO) { BackendClient.request("api/mobile/payment-methods", "POST", method) }
+        refreshAccount()
+    }
+
+    suspend fun setDefaultPaymentMethod(methodId: String) {
+        withContext(Dispatchers.IO) { BackendClient.request("api/mobile/payment-methods/${android.net.Uri.encode(methodId)}/default", "POST") }
+        refreshAccount()
+    }
+
+    suspend fun deletePaymentMethod(methodId: String) {
+        withContext(Dispatchers.IO) { BackendClient.request("api/mobile/payment-methods/${android.net.Uri.encode(methodId)}", "DELETE") }
+        refreshAccount()
+    }
+
+    suspend fun createSupportTicket(subject: String, category: String, message: String) {
+        withContext(Dispatchers.IO) {
+            BackendClient.request("api/mobile/support", "POST", JSONObject()
+                .put("subject", subject.trim()).put("category", category).put("priority", "normal").put("message", message.trim()))
+        }
+        refreshAccount()
+    }
+
+    suspend fun replySupportTicket(ticketId: Long, message: String) {
+        withContext(Dispatchers.IO) {
+            BackendClient.request("api/mobile/support/$ticketId/reply", "POST", JSONObject().put("message", message.trim()))
+        }
+        refreshAccount()
+    }
+
+    suspend fun rescheduleReservation(id: String, date: String, time: String, people: Int) {
+        withContext(Dispatchers.IO) {
+            BackendClient.request("api/mobile/reservations/$id/reschedule", "POST", JSONObject()
+                .put("date", date).put("time", time).put("people", people))
+        }
+        refreshAccount()
+    }
+
+    suspend fun modifyOrder(order: DemoOrder, notes: String, recipientPhone: String, address: String, district: String) {
+        require(order.status == "Pendiente") { "Solo puedes modificar un pedido pendiente." }
+        val payload = JSONObject().put("notes", notes.take(300))
+        if (order.mode == "Delivery") {
+            payload.put("recipient_phone", recipientPhone.take(30))
+                .put("address_line", address.take(255)).put("district", district.take(100))
+        }
+        withContext(Dispatchers.IO) { BackendClient.request("api/mobile/orders/${order.serverId}/modify", "POST", payload) }
+        refreshAccount()
+    }
+
+    suspend fun startOrderPayment(order: DemoOrder): String {
+        require(niubizAvailable && order.paymentStatus == "Pendiente" && !order.hasDiningSession) {
+            "El pago en línea no está disponible para este pedido."
+        }
+        return withContext(Dispatchers.IO) {
+            BackendClient.request("api/mobile/orders/${order.serverId}/pay", "POST").getString("checkout_url")
+        }
+    }
+
+    suspend fun deactivateAccount(password: String) {
+        withContext(Dispatchers.IO) {
+            BackendClient.request("api/mobile/account/deactivate", "POST", JSONObject().put("password", password))
+        }
+    }
+
+    suspend fun deleteAccount(password: String, confirmation: String) {
+        withContext(Dispatchers.IO) {
+            BackendClient.request("api/mobile/account/delete", "POST", JSONObject()
+                .put("password", password).put("confirmation", confirmation))
+        }
+    }
+
+    suspend fun sendEmailVerification(): String? {
+        val result = withContext(Dispatchers.IO) {
+            BackendClient.request("api/mobile/verify/send", "POST", JSONObject().put("channel", "email"))
+        }
+        return result.optString("dev_code").takeIf { it.isNotBlank() && it != "null" }
+    }
+
+    suspend fun confirmEmailVerification(code: String) {
+        withContext(Dispatchers.IO) {
+            BackendClient.request("api/mobile/verify/confirm", "POST", JSONObject().put("channel", "email").put("code", code))
+        }
+        refreshAccount()
     }
     suspend fun redeemReward(rewardId: Int) {
         require(user != null) { "Inicia sesión para canjear recompensas." }
@@ -320,9 +556,16 @@ class StoreState(private val context: Context, private val user: DemoUser?) {
     fun close() { closed = true; database.close() }
     private fun readCart(json: JSONObject?): Map<Int, Int> = json?.keys()?.asSequence()?.mapNotNull { key -> key.toIntOrNull()?.let { it to json.optInt(key).coerceIn(0, 20) } }?.filter { it.second > 0 }?.toMap() ?: emptyMap()
     private fun localDate(raw: String): String {
+        if (raw.isBlank() || raw == "null") return ""
         return runCatching {
+            val cleaned = raw.trim()
+                .replace('T', ' ')
+                .replace(Regex("\\.\\d+"), "")
+                .removeSuffix("Z")
+                .replace(Regex("([+-]\\d{2}:?\\d{2})$"), "")
+                .trim()
             val parser = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }
-            SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("es", "PE")).apply { timeZone = TimeZone.getTimeZone("America/Lima") }.format(parser.parse(raw)!!)
+            SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("es", "PE")).apply { timeZone = TimeZone.getTimeZone("America/Lima") }.format(parser.parse(cleaned)!!)
         }.getOrDefault(raw)
     }
     private fun <T> JSONArray?.list(block: Int.(JSONArray) -> T): List<T> = if (this == null) emptyList() else (0 until length()).mapNotNull { runCatching { block(it, this) }.getOrNull() }

@@ -13,8 +13,8 @@ data class DiningOrder(val id: Long, val number: String, val status: String, val
 data class DiningRequest(val id: Long, val kind: String, val status: String, val notes: String? = null)
 data class DiningSnapshot(val visitStatus: String, val joinCode: String?, val tableLabel: String,
     val orders: List<DiningOrder>, val requests: List<DiningRequest>, val balanceCents: Int,
-    val myBalanceCents: Int, val onlinePayment: Boolean, val yapeNumber: String = "999 888 777",
-    val plinNumber: String = "999 888 777", val paymentHolder: String = "CEVICHERÍA DESEGO S.A.C.") {
+    val myBalanceCents: Int, val onlinePayment: Boolean, val yapeNumber: String? = null,
+    val plinNumber: String? = null, val paymentHolder: String? = null, val niubizSandbox: Boolean = false) {
     val isOpen get() = visitStatus == "open"
     val isFinished get() = visitStatus in listOf("paid", "cleaning", "closed")
 }
@@ -73,9 +73,10 @@ class DiningApi(context: Context) {
     }
 
     /** Returns the signed Niubiz checkout address. The payment is only recorded once Niubiz confirms it. */
-    fun startPayment(scope: String, email: String, phone: String, address: String, city: String, postalCode: String): String {
+    fun startPayment(scope: String, email: String, phone: String, address: String, city: String, state: String, postalCode: String): String {
         val body = JSONObject().put("scope", scope).put("email", email.trim()).put("phone", phone.trim())
-            .put("address", address.trim()).put("city", city.trim()).put("postal_code", postalCode.trim())
+            .put("address", address.trim()).put("city", city.trim()).put("state", state.trim())
+            .put("postal_code", postalCode.trim())
         return BackendClient.request("api/mobile/dining/payments", "POST", body, headers()).getString("checkout_url")
     }
 
@@ -103,9 +104,10 @@ class DiningApi(context: Context) {
             balanceCents = cents(result.optDouble("balance")),
             myBalanceCents = cents(result.optDouble("my_balance")),
             onlinePayment = result.optBoolean("online_payment_available"),
-            yapeNumber = direct?.optString("yape_number")?.takeIf { it.isNotBlank() } ?: "999 888 777",
-            plinNumber = direct?.optString("plin_number")?.takeIf { it.isNotBlank() } ?: "999 888 777",
-            paymentHolder = direct?.optString("holder")?.takeIf { it.isNotBlank() } ?: "CEVICHERÍA DESEGO S.A.C.")
+            yapeNumber = direct?.optString("yape_number")?.takeIf { it.isNotBlank() && it != "null" },
+            plinNumber = direct?.optString("plin_number")?.takeIf { it.isNotBlank() && it != "null" },
+            paymentHolder = direct?.optString("holder")?.takeIf { it.isNotBlank() && it != "null" },
+            niubizSandbox = result.optBoolean("niubiz_sandbox"))
     }
 
     private fun cents(amount: Double) = if (amount.isNaN()) 0 else Math.round(amount * 100).toInt()

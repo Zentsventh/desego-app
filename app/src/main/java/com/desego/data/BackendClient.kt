@@ -54,9 +54,13 @@ object BackendClient {
 
     @Synchronized
     fun clear() {
+        val custom = customBaseUrl()
         csrf = null
         cookies.cookieStore.removeAll()
         prefs?.edit()?.clear()?.apply()
+        if (custom.isNotEmpty()) {
+            prefs?.edit()?.putString("customBaseUrl", custom)?.apply()
+        }
     }
 
     private fun persistCookies() {
@@ -77,16 +81,38 @@ object BackendClient {
     fun isRemembered() = prefs?.getBoolean("remember", false) == true
 
     @Synchronized
+    fun customBaseUrl(): String = prefs?.getString("customBaseUrl", "")?.trim().orEmpty()
+
+    @Synchronized
+    fun setCustomBaseUrl(url: String?) {
+        val cleaned = url?.trim()?.trimEnd('/').orEmpty()
+        activeBase = null
+        csrf = null
+        if (cleaned.isEmpty()) {
+            prefs?.edit()?.remove("customBaseUrl")?.apply()
+        } else {
+            prefs?.edit()?.putString("customBaseUrl", cleaned)?.apply()
+        }
+    }
+
+    @Synchronized
     fun baseUrl(): String {
         activeBase?.let { return it }
+        val custom = customBaseUrl()
         val configured = BuildConfig.API_BASE_URL.trim().trimEnd('/')
-        check(configured.isNotEmpty()) { "Configura la dirección del restaurante para esta versión." }
+        check(configured.isNotEmpty() || custom.isNotEmpty()) { "Configura la dirección del restaurante para esta versión." }
         val localServers = BuildConfig.API_LOCAL_URLS.split('|').filter { it.isNotBlank() }.map { it.trimEnd('/') }
-        val emulator = android.os.Build.FINGERPRINT.contains("generic") || android.os.Build.PRODUCT.contains("sdk") || android.os.Build.MODEL.contains("Emulator")
-        val candidates = if (BuildConfig.DEBUG && URI(configured).host in listOf("127.0.0.1", "10.0.2.2", "localhost")) {
-            (if (emulator) listOf(configured) + localServers else localServers + configured)
-                .plus(listOf("http://10.0.2.2:8000", "http://10.0.3.2:8000", "http://127.0.0.1:8000")).distinct()
-        } else listOf(configured)
+        val emulator = android.os.Build.FINGERPRINT.contains("generic") ||
+            android.os.Build.PRODUCT.contains("sdk") ||
+            android.os.Build.MODEL.contains("Emulator") ||
+            android.os.Build.HARDWARE.contains("ranchu")
+        val loopbackServers = listOf("http://10.0.2.2:8000", "http://10.0.3.2:8000", "http://127.0.0.1:8000")
+        val candidates = when {
+            custom.isNotEmpty() -> listOf(custom)
+            BuildConfig.DEBUG && emulator -> (loopbackServers + localServers + configured).filter { it.isNotBlank() }.distinct()
+            BuildConfig.DEBUG -> (localServers + listOf("http://127.0.0.1:8000", "http://10.0.2.2:8000") + configured).filter { it.isNotBlank() }.distinct()
+            else -> listOf(configured)
+        }
         var lastFailure = "sin respuesta"
         for (base in candidates) {
             val connection = URL("$base/health.php").openConnection() as HttpURLConnection
@@ -98,10 +124,11 @@ object BackendClient {
                 if (status != 200) lastFailure = "HTTP $status en $base/health.php"
                 if (status == 200) {
                     val payload = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-                    if (payload.optString("service") == "desego" && payload.optString("database") == "connected") {
+                    if ((payload.optString("service") == "desego" && payload.optString("database") == "connected") ||
+                        (payload.optBoolean("ok") && payload.optString("status") == "healthy")) {
                         activeBase = "$base/"; return "$base/"
                     }
-                    lastFailure = "el servidor respondió pero la base de datos no está conectada"
+                    lastFailure = "el servidor no confirmó su disponibilidad"
                 }
             } catch (error: Exception) {
                 lastFailure = error.javaClass.simpleName + (error.message?.let { ": $it" } ?: "")

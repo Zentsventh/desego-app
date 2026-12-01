@@ -26,13 +26,17 @@ object StoreSync {
             val session = BackendClient.request("api/mobile/session")
             val email = session.optJSONObject("user")?.optString("email")?.lowercase()
             if (scope != null && email == scope) {
-                database.pending(scope).filter { it.error == null }.forEach { mutation ->
+                database.pending(scope).forEach { mutation ->
                     try {
                         BackendClient.request(mutation.path, mutation.method, mutation.payload)
                         database.acknowledge(mutation)
                     } catch (error: BackendException) {
                         if (error.status in listOf(401, 403, 408, 419, 425, 429) || error.status >= 500) throw error
-                        database.reject(mutation, error.message ?: "Revisa el cambio pendiente.")
+                        if (error.status == 404 && mutation.resource.startsWith("favorite:")) {
+                            database.acknowledge(mutation)
+                        } else {
+                            database.reject(mutation, error.message ?: "Revisa el cambio pendiente.")
+                        }
                     }
                 }
             }

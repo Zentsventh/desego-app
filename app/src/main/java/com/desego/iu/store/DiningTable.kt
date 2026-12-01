@@ -256,7 +256,12 @@ private fun TableSession(snapshot: DiningSnapshot, busy: Boolean, api: DiningApi
             if (snapshot.balanceCents > 0) {
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Cobro directo en mesa · 0% comisión", fontWeight = FontWeight.Bold, color = Navy, fontSize = 14.sp)
-                Text("Yape / Plin: ${snapshot.yapeNumber} (${snapshot.paymentHolder})", color = Ocean, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                val directPaymentDetails = listOfNotNull(snapshot.yapeNumber?.let { "Yape: $it" }, snapshot.plinNumber?.let { "Plin: $it" }).joinToString(" · ")
+                if (directPaymentDetails.isNotBlank()) {
+                    Text(directPaymentDetails + (snapshot.paymentHolder?.let { " · Titular: $it" } ?: ""), color = Ocean, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                } else {
+                    Text("Consulta los medios de pago disponibles con el personal.", color = Muted, fontSize = 13.sp)
+                }
                 Button(
                     onClick = { act({ api.attention("bill", "Pago con Yape/Plin en mesa") }, "Avisamos al mesero para verificar tu Yape/Plin.") },
                     enabled = !working && !busy,
@@ -278,7 +283,7 @@ private fun TableSession(snapshot: DiningSnapshot, busy: Boolean, api: DiningApi
             }
             if (snapshot.onlinePayment && snapshot.balanceCents > 0) {
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                Text("Pasarela online (Niubiz Sandbox Demo)", fontWeight = FontWeight.SemiBold, color = Muted, fontSize = 12.sp)
+                Text(if (snapshot.niubizSandbox) "Pasarela online (Niubiz · entorno de pruebas)" else "Pasarela online (Niubiz)", fontWeight = FontWeight.SemiBold, color = Muted, fontSize = 12.sp)
                 Button(onClick = { payScope = "mine" }, enabled = snapshot.myBalanceCents > 0 && !working, modifier = Modifier.fillMaxWidth()) { Text("Pagar mi consumo (Niubiz)") }
                 OutlinedButton(onClick = { payScope = "all" }, enabled = snapshot.balanceCents > 0 && !working, modifier = Modifier.fillMaxWidth()) { Text("Pagar toda la mesa (Niubiz)") }
             }
@@ -286,12 +291,12 @@ private fun TableSession(snapshot: DiningSnapshot, busy: Boolean, api: DiningApi
     }
 
     payScope?.let { selected ->
-        PaymentDialog(dismiss = { payScope = null }) { email, phone, address, city, postal ->
+        PaymentDialog(dismiss = { payScope = null }) { email, phone, address, city, state, postal ->
             payScope = null
             if (working) return@PaymentDialog
             working = true
             scope.launch {
-                runCatching { withContext(Dispatchers.IO) { api.startPayment(selected, email, phone, address, city, postal) } }
+                runCatching { withContext(Dispatchers.IO) { api.startPayment(selected, email, phone, address, city, state, postal) } }
                     .onSuccess { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
                     .onFailure { message(it.message ?: "No pudimos iniciar el pago.") }
                 working = false
@@ -301,14 +306,18 @@ private fun TableSession(snapshot: DiningSnapshot, busy: Boolean, api: DiningApi
 }
 
 @Composable
-private fun PaymentDialog(dismiss: () -> Unit, confirm: (String, String, String, String, String) -> Unit) {
+private fun PaymentDialog(dismiss: () -> Unit, confirm: (String, String, String, String, String, String) -> Unit) {
     var email by rememberSaveable { mutableStateOf("") }
     var phone by rememberSaveable { mutableStateOf("") }
     var address by rememberSaveable { mutableStateOf("") }
     var city by rememberSaveable { mutableStateOf("Lima") }
+    var state by rememberSaveable { mutableStateOf("Lima") }
     var postal by rememberSaveable { mutableStateOf("") }
-    val valid = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(email.trim()) && Regex("^[0-9+ ]{7,15}$").matches(phone.trim()) &&
-        address.isNotBlank() && city.isNotBlank() && Regex("^[0-9]{5,9}$").matches(postal.trim())
+    val phoneDigits = phone.count(Char::isDigit)
+    val valid = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(email.trim()) &&
+        Regex("^\\+?[0-9\\s().-]{9,20}$").matches(phone.trim()) && phoneDigits in 9..15 &&
+        address.trim().length >= 4 && city.isNotBlank() && state.isNotBlank() &&
+        Regex("^[0-9]{5}$").matches(postal.trim())
     AlertDialog(onDismissRequest = dismiss, title = { Text("Datos para el pago seguro") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -316,10 +325,11 @@ private fun PaymentDialog(dismiss: () -> Unit, confirm: (String, String, String,
                 OutlinedTextField(value = phone, onValueChange = { phone = it }, singleLine = true, label = { Text("Teléfono") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
                 OutlinedTextField(value = address, onValueChange = { address = it.take(60) }, singleLine = true, label = { Text("Dirección") })
                 OutlinedTextField(value = city, onValueChange = { city = it.take(50) }, singleLine = true, label = { Text("Ciudad") })
-                OutlinedTextField(value = postal, onValueChange = { postal = it.filter(Char::isDigit).take(9) }, singleLine = true, label = { Text("Código postal") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                OutlinedTextField(value = state, onValueChange = { state = it.take(100) }, singleLine = true, label = { Text("Departamento o región") })
+                OutlinedTextField(value = postal, onValueChange = { postal = it.filter(Char::isDigit).take(5) }, singleLine = true, label = { Text("Código postal") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             }
         },
-        confirmButton = { TextButton(onClick = { confirm(email, phone, address, city, postal) }, enabled = valid) { Text("Continuar al pago") } },
+        confirmButton = { TextButton(onClick = { confirm(email, phone, address, city, state, postal) }, enabled = valid) { Text("Continuar al pago") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("Cancelar") } })
 }
 
